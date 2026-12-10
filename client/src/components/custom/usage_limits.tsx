@@ -181,10 +181,12 @@ function UsageRow({
   )
 }
 
+// The cap fits "Shared monthly limit" at text-xs. Shorter labels stay content-sized, and the
+// min of 0 still lets a narrow pane truncate instead of crushing the bar.
 function windowsGrid(compact: boolean) {
   return compact
-    ? 'grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)_4.25rem_4.25rem] gap-x-3 gap-y-2'
-    : 'grid-cols-[minmax(0,8rem)_minmax(0,1fr)_4.5rem_4.5rem] gap-x-4 gap-y-3.5 @max-md:grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)_4.25rem_4.25rem] @max-md:gap-x-3'
+    ? 'grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)_4.25rem_4.25rem] gap-x-3 gap-y-2'
+    : 'grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)_4.5rem_4.5rem] gap-x-4 gap-y-3.5 @max-md:grid-cols-[minmax(0,11.5rem)_minmax(0,1fr)_4.25rem_4.25rem] @max-md:gap-x-3'
 }
 
 // Why a provider shows no windows, when it doesn't.

@@ -268,6 +268,62 @@ function codexWindow(
   }
 }
 
+// Codex sends the reset, not how long the allowance lasts. The pace line needs a length,
+// and this cap is monthly, so use the calendar month that ends at the reset.
+function sharedMonthMinutes(resetsAt: number) {
+  const start = new Date(resetsAt)
+  start.setUTCMonth(start.getUTCMonth() - 1)
+  const minutes = (resetsAt - start.getTime()) / 60_000
+  return minutes > 0 ? minutes : undefined
+}
+
+// ChatGPT's shared monthly allowance across Chat, Codex, and the other apps.
+// primary and secondary are the rolling windows, and both are often empty.
+function codexSharedMonthly(raw: unknown, limitId: string): UsageWindow | null {
+  const limit = object(raw)
+  // An unlimited cap reports remainingPercent 100. There is no bar to draw.
+  if (string(limit.limit).toLowerCase() === 'unlimited') return null
+  const remaining = limit.remainingPercent
+  if (typeof remaining !== 'number' || !Number.isFinite(remaining)) return null
+  const pct = 100 - Math.min(100, Math.max(0, remaining))
+  const seconds = limit.resetsAt
+  const resetsAt =
+    typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+      ? seconds * 1000
+      : undefined
+  const minutes = resetsAt === undefined ? undefined : sharedMonthMinutes(resetsAt)
+  return {
+    id: `${limitId}-shared-monthly`,
+    label: 'Shared monthly limit',
+    pct,
+    ...(minutes === undefined ? {} : { minutes }),
+    ...(resetsAt === undefined ? {} : { resetsAt }),
+  }
+}
+
+export function codexUsageWindows(result: unknown): UsageWindow[] {
+  const payload = object(result)
+  const buckets = object(payload.rateLimitsByLimitId)
+  const entries = Object.entries(buckets)
+  if (entries.length === 0 && payload.rateLimits) entries.push(['codex', payload.rateLimits])
+  entries.sort(([a], [b]) => (a === 'codex' ? -1 : b === 'codex' ? 1 : 0))
+  const windows: UsageWindow[] = []
+  let shared: UsageWindow | null = null
+  for (const [key, raw] of entries) {
+    const bucket = object(raw)
+    const limitId = string(bucket.limitId) || key
+    const name = string(bucket.limitName) || limitId
+    for (const slot of ['primary', 'secondary'] as const) {
+      const window = codexWindow(bucket[slot], limitId, slot, name)
+      if (window) windows.push(window)
+    }
+    if (!shared) shared = codexSharedMonthly(bucket.individualLimit, limitId)
+  }
+  if (!shared) shared = codexSharedMonthly(object(payload.rateLimits).individualLimit, 'codex')
+  if (shared) windows.push(shared)
+  return windows
+}
+
 export function readCodexProviderUsage(cwd: string, options: StdioProcessOptions = {}) {
   if (!Bun.which(codexBin(options), { PATH: options.env?.PATH ?? process.env.PATH ?? '' }))
     return Effect.succeed({
@@ -297,20 +353,8 @@ export function readCodexProviderUsage(cwd: string, options: StdioProcessOptions
           ...(accountPlan ? { plan: capitalized(accountPlan.toLowerCase()) } : {}),
           ...(email ? { account: email } : {}),
         } satisfies ProviderUsage
+      const windows = codexUsageWindows(result)
       const buckets = object(result.rateLimitsByLimitId)
-      const entries = Object.entries(buckets)
-      if (entries.length === 0 && result.rateLimits) entries.push(['codex', result.rateLimits])
-      entries.sort(([a], [b]) => (a === 'codex' ? -1 : b === 'codex' ? 1 : 0))
-      const windows: UsageWindow[] = []
-      for (const [key, raw] of entries) {
-        const bucket = object(raw)
-        const limitId = string(bucket.limitId) || key
-        const name = string(bucket.limitName) || limitId
-        for (const slot of ['primary', 'secondary'] as const) {
-          const window = codexWindow(bucket[slot], limitId, slot, name)
-          if (window) windows.push(window)
-        }
-      }
       const plan =
         string(object(result.rateLimits).planType) ||
         string(object(buckets.codex).planType) ||
