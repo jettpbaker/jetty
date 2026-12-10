@@ -32,12 +32,24 @@ describe('codexUsageWindows', () => {
     ).toEqual([
       {
         id: 'codex-shared-monthly',
-        label: 'Shared monthly limit',
+        label: 'Monthly',
         pct: 58,
         minutes: monthMinutes(resetsAt),
         resetsAt: resetsAt * 1000,
       },
     ])
+  })
+
+  test('skips unlimited individualLimit caps', () => {
+    expect(
+      codexUsageWindows({
+        rateLimits: {
+          primary: null,
+          secondary: null,
+          individualLimit: { limit: 'unlimited', used: '0', remainingPercent: 100, resetsAt },
+        },
+      })
+    ).toEqual([])
   })
 
   test('keeps primary and secondary windows and shows the shared monthly limit once', () => {
@@ -63,7 +75,7 @@ describe('codexUsageWindows', () => {
         ['codex-primary', '5-hour', 10, resetsAt * 1000],
         ['codex-secondary', 'Weekly', 20, resetsAt * 1000],
         ['other-primary', '5-hour · Other', 5, resetsAt * 1000],
-        ['codex-shared-monthly', 'Shared monthly limit', 58, resetsAt * 1000],
+        ['codex-shared-monthly', 'Monthly', 58, resetsAt * 1000],
       ]
     )
   })

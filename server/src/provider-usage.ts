@@ -294,7 +294,7 @@ function codexSharedMonthly(raw: unknown, limitId: string): UsageWindow | null {
   const minutes = resetsAt === undefined ? undefined : sharedMonthMinutes(resetsAt)
   return {
     id: `${limitId}-shared-monthly`,
-    label: 'Shared monthly limit',
+    label: 'Monthly',
     pct,
     ...(minutes === undefined ? {} : { minutes }),
     ...(resetsAt === undefined ? {} : { resetsAt }),
