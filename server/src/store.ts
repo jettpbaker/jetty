@@ -28,6 +28,7 @@ import {
   type ProviderModel,
   type ThreadMeta,
   type QueuedMessage,
+  type CodexSandbox,
   type PermissionMode,
   type PullRequestLink,
   type PullRequestList,
@@ -1685,6 +1686,14 @@ export function createStore() {
       },
       setDefaultEnvironment(environment: ThreadMeta['environment']) {
         return writeSetting('defaultEnvironment', environment)
+      },
+      getCodexSandbox() {
+        return readSetting<string>('codexSandbox').pipe(
+          Effect.map((sandbox) => (sandbox === 'configured' ? 'configured' : 'workspace-write'))
+        )
+      },
+      setCodexSandbox(sandbox: CodexSandbox) {
+        return writeSetting('codexSandbox', sandbox)
       },
       setBranchPrefix(prefix: string) {
         return Effect.gen(function* () {

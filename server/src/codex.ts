@@ -1,8 +1,9 @@
 import type { ThreadEvent } from '@jetty/shared/events'
 
-import { newId } from '@jetty/shared/wire'
+import { newId, type CodexSandbox } from '@jetty/shared/wire'
 import { Deferred, Effect, Fiber, Queue, Semaphore } from 'effect'
 import { ChildProcessSpawner } from 'effect/process'
+import { isAbsolute } from 'node:path'
 
 import type { Attachments } from './attachments'
 import type { McpSessions } from './mcp-sessions'
@@ -112,23 +113,54 @@ function codexInput(text: string, images?: AgentImage[]) {
   ]
 }
 
+function uniquePaths(paths: readonly string[]) {
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const path of paths) {
+    if (seen.has(path)) continue
+    seen.add(path)
+    unique.push(path)
+  }
+  return unique
+}
+
+// A named permission profile ignores sandbox_workspace_write.writable_roots, and sandbox cannot
+// be sent with that profile. Absolute runtimeWorkspaceRoots are the folders its :workspace_roots
+// rules apply to. A relative path has no encoding there, so the turn stops instead of falling
+// back to workspace-write.
 function threadOptions(
   input: TurnInput,
   cwd: string,
   instructions: string,
-  writableRoots: string[]
+  writableRoots: readonly string[],
+  sandbox: CodexSandbox
 ) {
   const full = input.permissionMode === 'full_access'
-  return {
+  const shared = {
     cwd,
     model: input.model,
     serviceTier: input.fast ? 'fast' : 'default',
     approvalPolicy: full ? 'never' : 'on-request',
     approvalsReviewer: full ? 'user' : 'auto_review',
     developerInstructions: instructions,
-    sandbox: full ? 'danger-full-access' : 'workspace-write',
-    ...(!full && writableRoots.length
-      ? { config: { 'sandbox_workspace_write.writable_roots': writableRoots } }
+  }
+  if (full) return { ...shared, sandbox: 'danger-full-access' as const }
+  if (sandbox === 'configured') {
+    const roots = uniquePaths(writableRoots)
+    if (!roots.length) return shared
+    const runtimeWorkspaceRoots = uniquePaths([cwd, ...roots])
+    const relative = runtimeWorkspaceRoots.find((path) => !isAbsolute(path))
+    if (relative)
+      return new AgentError(
+        `Codex config can only add writable folders as absolute paths, and "${relative}" is not one. This turn stopped so your Codex permission profile stays in effect. Set Codex sandbox to Workspace write, or use an absolute folder.`
+      )
+    return { ...shared, runtimeWorkspaceRoots }
+  }
+  return {
+    ...shared,
+    sandbox: 'workspace-write' as const,
+    ...(writableRoots.length
+      ? { config: { 'sandbox_workspace_write.writable_roots': [...writableRoots] } }
       : {}),
   }
 }
@@ -439,11 +471,17 @@ export function createCodexAdapter(store: Store, options: CodexOptions = {}) {
                   workspace
                 )
               : '')
+          const sandbox = yield* store.getCodexSandbox()
+          const thread = threadOptions(
+            session.input,
+            cwd,
+            instructions,
+            [...writableRoots, ...(bot?.allowedPaths ?? [])],
+            sandbox
+          )
+          if (thread instanceof AgentError) return yield* Effect.fail(thread)
           const result = yield* connection.request(resume ? 'thread/resume' : 'thread/start', {
-            ...threadOptions(session.input, cwd, instructions, [
-              ...writableRoots,
-              ...(bot?.allowedPaths ?? []),
-            ]),
+            ...thread,
             ...(resume ? { threadId: resume } : { ephemeral: false }),
           })
           const threadId = string(object(result.thread).id)

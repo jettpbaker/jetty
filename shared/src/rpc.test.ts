@@ -65,6 +65,7 @@ test('generated RPC clients retain unary types, typed failures, and scoped strea
               sharedPreferences: '',
             }),
           'settings.setDefaultEnvironment': () => Effect.succeed(null),
+          'settings.setCodexSandbox': () => Effect.succeed(null),
           'project.branches': () =>
             Effect.succeed({
               git: 'ok' as const,

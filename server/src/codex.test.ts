@@ -5,11 +5,12 @@ import { ThreadEvent as EventSchema } from '@jetty/shared/events'
 import { newId } from '@jetty/shared/wire'
 import { afterEach, expect, test } from 'bun:test'
 import { Context, Effect, Exit, Layer, ManagedRuntime, Schema } from 'effect'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { AgentError, type Emit } from './agent'
+import { AgentError, causeMessage, type Emit } from './agent'
 import { createCodexAdapter, type CodexOptions } from './codex'
 import { createCodexTranslator } from './codex-translate'
 import { databaseLayer } from './db'
@@ -327,6 +328,154 @@ for (const permissionMode of ['auto', 'full_access'] as const)
       },
     })
   })
+
+function gitInit(cwd: string) {
+  try {
+    execFileSync('git', ['init', '-q'], { cwd, stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function threadCalls(log: { method?: string; params?: Record<string, unknown> }[]) {
+  return log.filter(
+    (message) => message.method === 'thread/start' || message.method === 'thread/resume'
+  )
+}
+
+test('Codex config omits sandbox on start and resume so the configured profile applies', async () => {
+  const f = await setup()
+  await Effect.runPromise(f.store.setCodexSandbox('configured'))
+  await Effect.runPromise((await f.start('first')).await)
+  await f.first.dispose()
+  const second = await f.runtime().runPromise(f.service)
+  const turn = await Effect.runPromise(
+    second.startTurn({ threadId: f.threadId, turnId: 'second', text: 'second' }, f.emit)
+  )
+  await Effect.runPromise(turn.await)
+  const calls = threadCalls(f.log())
+  expect(calls.map((message) => message.method)).toEqual(['thread/start', 'thread/resume'])
+  for (const message of calls) {
+    expect(message.params).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+    })
+    expect(message.params).not.toHaveProperty('sandbox')
+    expect(message.params).not.toHaveProperty('permissions')
+    expect(message.params).not.toHaveProperty('config')
+    expect(message.params).not.toHaveProperty('runtimeWorkspaceRoots')
+  }
+  expect(calls[1]?.params).toMatchObject({ threadId: 'provider-thread' })
+})
+
+test('workspace write still sends the legacy sandbox and extra writable roots', async () => {
+  const f = await setup()
+  if (!gitInit(f.home)) return
+  const gitDir = realpathSync(join(f.home, '.git'))
+  await Effect.runPromise((await f.start('first')).await)
+  await f.first.dispose()
+  const second = await f.runtime().runPromise(f.service)
+  await Effect.runPromise(
+    Effect.exit(
+      (
+        await Effect.runPromise(
+          second.startTurn({ threadId: f.threadId, turnId: 'second', text: 'second' }, f.emit)
+        )
+      ).await
+    )
+  )
+  const calls = threadCalls(f.log())
+  expect(calls.map((message) => message.method)).toEqual(['thread/start', 'thread/resume'])
+  for (const message of calls) {
+    expect(message.params).toMatchObject({
+      sandbox: 'workspace-write',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      config: { 'sandbox_workspace_write.writable_roots': [gitDir] },
+    })
+    expect(message.params).not.toHaveProperty('runtimeWorkspaceRoots')
+    expect(message.params).not.toHaveProperty('permissions')
+  }
+})
+
+test('Codex config carries extra writable roots without sandbox on start and resume', async () => {
+  const f = await setup()
+  if (!gitInit(f.home)) return
+  const gitDir = realpathSync(join(f.home, '.git'))
+  await Effect.runPromise(f.store.setCodexSandbox('configured'))
+  await Effect.runPromise((await f.start('first')).await)
+  await f.first.dispose()
+  const second = await f.runtime().runPromise(f.service)
+  const turn = await Effect.runPromise(
+    second.startTurn({ threadId: f.threadId, turnId: 'second', text: 'second' }, f.emit)
+  )
+  await Effect.runPromise(turn.await)
+  const calls = threadCalls(f.log())
+  expect(calls.map((message) => message.method)).toEqual(['thread/start', 'thread/resume'])
+  for (const message of calls) {
+    expect(message.params).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      runtimeWorkspaceRoots: [f.home, gitDir],
+    })
+    expect(message.params).not.toHaveProperty('sandbox')
+    expect(message.params).not.toHaveProperty('permissions')
+    expect(message.params).not.toHaveProperty('config')
+  }
+})
+
+test('Full access stays an explicit sandbox and bypasses Codex config', async () => {
+  const f = await setup()
+  if (!gitInit(f.home)) return
+  await Effect.runPromise(f.store.setCodexSandbox('configured'))
+  const turn = await Effect.runPromise(
+    f.agent.startTurn(
+      { threadId: f.threadId, turnId: newId(), text: 'hello', permissionMode: 'full_access' },
+      f.emit
+    )
+  )
+  await Effect.runPromise(turn.await)
+  const params = f.log().find((message) => message.method === 'thread/start')?.params
+  expect(params).toMatchObject({
+    sandbox: 'danger-full-access',
+    approvalPolicy: 'never',
+    approvalsReviewer: 'user',
+  })
+  expect(params).not.toHaveProperty('config')
+  expect(params).not.toHaveProperty('runtimeWorkspaceRoots')
+  expect(params).not.toHaveProperty('permissions')
+})
+
+test('Codex config stops a thread whose extra writable folder is not absolute', async () => {
+  const relative = join('..', `codex-rel-${Date.now()}`)
+  mkdirSync(relative)
+  try {
+    if (!gitInit(relative)) return
+    const f = await setup()
+    await Effect.runPromise(f.store.setCodexSandbox('configured'))
+    const turn = await Effect.runPromise(
+      f.agent.startTurn(
+        { threadId: f.threadId, turnId: newId(), text: 'hello', cwd: relative },
+        f.emit
+      )
+    )
+    const exit = await Effect.runPromise(Effect.exit(turn.await))
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      const message = causeMessage(exit.cause)
+      expect(message).toContain('Workspace write')
+      expect(message).toContain(relative)
+    }
+    const logPath = join(relative, 'peer.jsonl')
+    const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : ''
+    expect(log).not.toContain('thread/start')
+    expect(log).not.toContain('thread/resume')
+    expect(log).not.toContain('workspace-write')
+  } finally {
+    rmSync(relative, { recursive: true, force: true })
+  }
+})
 
 test('a missing resume fails visibly without silently replacing provider history', async () => {
   const f = await setup()

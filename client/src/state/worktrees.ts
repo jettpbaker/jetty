@@ -1,6 +1,6 @@
 import { storage } from '@/platform'
 import { useAtomValue } from '@effect/atom-react'
-import { methods, type ResultOf, type ThreadMeta } from '@jetty/shared/wire'
+import { methods, type CodexSandbox, type ResultOf, type ThreadMeta } from '@jetty/shared/wire'
 import { Effect, Schema } from 'effect'
 import { Atom, type AtomRegistry } from 'effect/reactivity'
 import { useEffect } from 'react'
@@ -114,6 +114,28 @@ function setDefaultEnvironment(
   )
 }
 export const useSetDefaultEnvironment = () => useAction(setDefaultEnvironment)
+
+function setCodexSandbox(
+  registry: AtomRegistry.AtomRegistry,
+  sandbox: CodexSandbox,
+  settled: () => void
+) {
+  const pending = observeOptimistic(
+    registry,
+    serverChromeAtom,
+    (chrome) => chrome?.codexSandbox === sandbox,
+    settled
+  )
+  run(
+    registry,
+    (connection) =>
+      connection
+        .request('settings.setCodexSandbox', { sandbox })
+        .pipe(Effect.tap(() => Effect.sync(pending.accepted))),
+    pending.failed
+  )
+}
+export const useSetCodexSandbox = () => useAction(setCodexSandbox)
 
 function retry(registry: AtomRegistry.AtomRegistry, threadId: string) {
   run(registry, (connection) => connection.request('thread.retrySetup', { threadId }))
