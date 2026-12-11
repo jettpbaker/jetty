@@ -5,9 +5,10 @@ import { ThreadEvent as EventSchema } from '@jetty/shared/events'
 import { newId } from '@jetty/shared/wire'
 import { afterEach, expect, test } from 'bun:test'
 import { Context, Effect, Exit, Layer, ManagedRuntime, Schema } from 'effect'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { AgentError, type Emit } from './agent'
 import { createCodexAdapter, type CodexOptions } from './codex'
@@ -327,6 +328,176 @@ for (const permissionMode of ['auto', 'full_access'] as const)
       },
     })
   })
+
+function gitInit(cwd: string) {
+  try {
+    execFileSync('git', ['init', '-q'], { cwd, stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function threadCalls(log: { method?: string; params?: Record<string, unknown> }[]) {
+  return log.filter(
+    (message) => message.method === 'thread/start' || message.method === 'thread/resume'
+  )
+}
+
+test('custom default_permissions profile is selected on start, resume, and after Full access', async () => {
+  const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: 'protect-secrets' } })
+  await Effect.runPromise((await f.start('first')).await)
+  await Effect.runPromise(
+    (
+      await Effect.runPromise(
+        f.agent.startTurn(
+          { threadId: f.threadId, turnId: 'full', text: 'full', permissionMode: 'full_access' },
+          f.emit
+        )
+      )
+    ).await
+  )
+  await f.first.dispose()
+  const second = await f.runtime().runPromise(f.service)
+  const turn = await Effect.runPromise(
+    second.startTurn(
+      { threadId: f.threadId, turnId: 'back', text: 'back', permissionMode: 'auto' },
+      f.emit
+    )
+  )
+  await Effect.runPromise(turn.await)
+  const calls = threadCalls(f.log())
+  expect(calls.map((message) => message.method)).toEqual([
+    'thread/start',
+    'thread/resume',
+    'thread/resume',
+  ])
+  for (const message of [calls[0]!, calls[2]!]) {
+    expect(message.params).toMatchObject({
+      permissions: 'protect-secrets',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+    })
+    expect(message.params).not.toHaveProperty('sandbox')
+    expect(message.params).not.toHaveProperty('config')
+    expect(message.params).not.toHaveProperty('runtimeWorkspaceRoots')
+  }
+  expect(calls[1]?.params).toMatchObject({
+    threadId: 'provider-thread',
+    sandbox: 'danger-full-access',
+    approvalPolicy: 'never',
+    approvalsReviewer: 'user',
+  })
+  expect(calls[1]?.params).not.toHaveProperty('permissions')
+  expect(calls[2]?.params).toMatchObject({ threadId: 'provider-thread' })
+})
+
+test('workspace-write carries extra writable roots via runtimeWorkspaceRoots without clobbering config', async () => {
+  const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: ':read-only' } })
+  if (!gitInit(f.home)) return
+  const homeDir = realpathSync(f.home)
+  const gitDir = realpathSync(join(f.home, '.git'))
+  await Effect.runPromise((await f.start('first')).await)
+  await f.first.dispose()
+  const second = await f.runtime().runPromise(f.service)
+  await Effect.runPromise(
+    Effect.exit(
+      (
+        await Effect.runPromise(
+          second.startTurn({ threadId: f.threadId, turnId: 'second', text: 'second' }, f.emit)
+        )
+      ).await
+    )
+  )
+  const calls = threadCalls(f.log())
+  expect(calls.map((message) => message.method)).toEqual(['thread/start', 'thread/resume'])
+  for (const message of calls) {
+    expect(message.params).toMatchObject({
+      sandbox: 'workspace-write',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      runtimeWorkspaceRoots: [homeDir, gitDir],
+    })
+    expect(message.params).not.toHaveProperty('config')
+    expect(message.params).not.toHaveProperty('permissions')
+  }
+})
+
+test('custom default_permissions carries extra writable roots without sandbox on start and resume', async () => {
+  const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: 'protect-secrets' } })
+  if (!gitInit(f.home)) return
+  const homeDir = realpathSync(f.home)
+  const gitDir = realpathSync(join(f.home, '.git'))
+  await Effect.runPromise((await f.start('first')).await)
+  await f.first.dispose()
+  const second = await f.runtime().runPromise(f.service)
+  const turn = await Effect.runPromise(
+    second.startTurn({ threadId: f.threadId, turnId: 'second', text: 'second' }, f.emit)
+  )
+  await Effect.runPromise(turn.await)
+  const calls = threadCalls(f.log())
+  expect(calls.map((message) => message.method)).toEqual(['thread/start', 'thread/resume'])
+  for (const message of calls) {
+    expect(message.params).toMatchObject({
+      permissions: 'protect-secrets',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      runtimeWorkspaceRoots: [homeDir, gitDir],
+    })
+    expect(message.params).not.toHaveProperty('sandbox')
+    expect(message.params).not.toHaveProperty('config')
+  }
+})
+
+test('Full access stays an explicit sandbox and skips Codex config read', async () => {
+  const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: 'protect-secrets' } })
+  if (!gitInit(f.home)) return
+  const turn = await Effect.runPromise(
+    f.agent.startTurn(
+      { threadId: f.threadId, turnId: newId(), text: 'hello', permissionMode: 'full_access' },
+      f.emit
+    )
+  )
+  await Effect.runPromise(turn.await)
+  const log = f.log()
+  expect(log.some((message) => message.method === 'config/read')).toBe(false)
+  const params = log.find((message) => message.method === 'thread/start')?.params
+  expect(params).toMatchObject({
+    sandbox: 'danger-full-access',
+    approvalPolicy: 'never',
+    approvalsReviewer: 'user',
+  })
+  expect(params).not.toHaveProperty('config')
+  expect(params).not.toHaveProperty('runtimeWorkspaceRoots')
+  expect(params).not.toHaveProperty('permissions')
+})
+
+test('relative cwd resolves to absolute runtimeWorkspaceRoots', async () => {
+  const relative = join('..', `codex-rel-${Date.now()}`)
+  mkdirSync(relative)
+  try {
+    if (!gitInit(relative)) return
+    const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: 'protect-secrets' } })
+    const turn = await Effect.runPromise(
+      f.agent.startTurn(
+        { threadId: f.threadId, turnId: newId(), text: 'hello', cwd: relative },
+        f.emit
+      )
+    )
+    await Effect.runPromise(turn.await)
+    const log = readFileSync(join(relative, 'peer.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    const params = log.find((message) => message.method === 'thread/start')?.params
+    expect(params).toMatchObject({
+      permissions: 'protect-secrets',
+      runtimeWorkspaceRoots: [resolve(relative), realpathSync(join(relative, '.git'))],
+    })
+  } finally {
+    rmSync(relative, { recursive: true, force: true })
+  }
+})
 
 test('a missing resume fails visibly without silently replacing provider history', async () => {
   const f = await setup()

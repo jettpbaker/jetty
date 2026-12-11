@@ -3,6 +3,7 @@ import type { ThreadEvent } from '@jetty/shared/events'
 import { newId } from '@jetty/shared/wire'
 import { Deferred, Effect, Fiber, Queue, Semaphore } from 'effect'
 import { ChildProcessSpawner } from 'effect/process'
+import { isAbsolute, resolve } from 'node:path'
 
 import type { Attachments } from './attachments'
 import type { McpSessions } from './mcp-sessions'
@@ -112,13 +113,44 @@ function codexInput(text: string, images?: AgentImage[]) {
   ]
 }
 
+function uniquePaths(paths: readonly string[]) {
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const path of paths) {
+    if (seen.has(path)) continue
+    seen.add(path)
+    unique.push(path)
+  }
+  return unique
+}
+
+function runtimeWorkspaceRoots(cwd: string, writableRoots: readonly string[]) {
+  const base = isAbsolute(cwd) ? cwd : resolve(cwd)
+  const roots = uniquePaths([
+    base,
+    ...writableRoots.map((path) => (isAbsolute(path) ? path : resolve(cwd, path))),
+  ])
+  return roots.length > 1 ? roots : undefined
+}
+
+function customPermissionProfile(config: Record<string, unknown>) {
+  const profile = string(config.default_permissions)
+  return profile && !profile.startsWith(':') ? profile : undefined
+}
+
+// Explicit `sandbox` overrides a named Codex permission profile, and untrusted worktrees default
+// to read-only without one. Selecting a user-defined `default_permissions` profile by id keeps its
+// rules active across start, resume, and Full access round trips without dropping worktrees to
+// read-only, while `runtimeWorkspaceRoots` adds git/bot roots without clobbering user config.
 function threadOptions(
   input: TurnInput,
   cwd: string,
   instructions: string,
-  writableRoots: string[]
+  writableRoots: readonly string[],
+  permissionProfile?: string
 ) {
   const full = input.permissionMode === 'full_access'
+  const roots = full ? undefined : runtimeWorkspaceRoots(cwd, writableRoots)
   return {
     cwd,
     model: input.model,
@@ -126,10 +158,12 @@ function threadOptions(
     approvalPolicy: full ? 'never' : 'on-request',
     approvalsReviewer: full ? 'user' : 'auto_review',
     developerInstructions: instructions,
-    sandbox: full ? 'danger-full-access' : 'workspace-write',
-    ...(!full && writableRoots.length
-      ? { config: { 'sandbox_workspace_write.writable_roots': writableRoots } }
-      : {}),
+    ...(full
+      ? { sandbox: 'danger-full-access' as const }
+      : permissionProfile
+        ? { permissions: permissionProfile }
+        : { sandbox: 'workspace-write' as const }),
+    ...(roots ? { runtimeWorkspaceRoots: roots } : {}),
   }
 }
 
@@ -439,11 +473,21 @@ export function createCodexAdapter(store: Store, options: CodexOptions = {}) {
                   workspace
                 )
               : '')
+          const permissionProfile =
+            session.input.permissionMode === 'full_access'
+              ? undefined
+              : yield* connection.request('config/read', { cwd, includeLayers: false }).pipe(
+                  Effect.map((response) => customPermissionProfile(object(response.config))),
+                  Effect.orElseSucceed(() => undefined)
+                )
           const result = yield* connection.request(resume ? 'thread/resume' : 'thread/start', {
-            ...threadOptions(session.input, cwd, instructions, [
-              ...writableRoots,
-              ...(bot?.allowedPaths ?? []),
-            ]),
+            ...threadOptions(
+              session.input,
+              cwd,
+              instructions,
+              [...writableRoots, ...(bot?.allowedPaths ?? [])],
+              permissionProfile
+            ),
             ...(resume ? { threadId: resume } : { ephemeral: false }),
           })
           const threadId = string(object(result.thread).id)
