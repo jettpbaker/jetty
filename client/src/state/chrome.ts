@@ -1,7 +1,6 @@
 import type {
   AgentBehaviours,
   Bot,
-  CodexSandbox,
   ChromePushData,
   JettyUpdate,
   ModelDiscovery,
@@ -64,7 +63,6 @@ export type Chrome = {
   providerCapabilities?: ProviderCapabilities
   branchPrefix?: string
   defaultEnvironment?: ThreadMeta['environment']
-  codexSandbox?: CodexSandbox
   jobModels?: Partial<Record<JobName, JobModel>>
   agentBehaviours?: AgentBehaviours
   jettyUpdate?: JettyUpdate
@@ -92,7 +90,6 @@ function foldChrome(chrome: Chrome, update: ChromePushData): Chrome {
         providerCapabilities: update.providerCapabilities,
         branchPrefix: update.branchPrefix,
         defaultEnvironment: update.defaultEnvironment,
-        codexSandbox: update.codexSandbox,
         jobModels: update.jobModels,
         agentBehaviours: update.agentBehaviours,
         bots: update.bots,
@@ -133,8 +130,6 @@ function foldChrome(chrome: Chrome, update: ChromePushData): Chrome {
       return { ...chrome, branchPrefix: update.prefix }
     case 'defaultEnvironment':
       return { ...chrome, defaultEnvironment: update.environment }
-    case 'codexSandbox':
-      return { ...chrome, codexSandbox: update.sandbox }
     case 'jobModel': {
       const { job, model, effort, fast } = update
       return { ...chrome, jobModels: { ...chrome.jobModels, [job]: { model, effort, fast } } }
@@ -355,15 +350,6 @@ const defaultEnvironmentAtom = Atom.readable(
 // Settings › Preferences: what a new thread works in when its project doesn't say.
 export function useDefaultEnvironment() {
   return useAtomValue(defaultEnvironmentAtom)
-}
-
-const codexSandboxAtom = Atom.readable(
-  (get) => get(serverChromeAtom)?.codexSandbox ?? 'workspace-write'
-)
-
-// Settings › Preferences: which sandbox a Codex thread uses until it is switched to Full access.
-export function useCodexSandbox() {
-  return useAtomValue(codexSandboxAtom)
 }
 
 const chromeReadyAtom = Atom.readable((get) => get(chromeAtom) !== undefined)

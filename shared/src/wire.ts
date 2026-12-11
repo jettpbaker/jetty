@@ -28,11 +28,6 @@ export const MAX_VIDEO_BYTES = 200 * 1024 * 1024
 export const PermissionMode = Schema.Literals(['auto', 'full_access'])
 export type PermissionMode = Schema.Schema.Type<typeof PermissionMode>
 
-// Codex sandbox for threads that are not Full access. Missing means workspace-write, which is
-// what existing installations already send.
-export const CodexSandbox = Schema.Literals(['workspace-write', 'configured'])
-export type CodexSandbox = Schema.Schema.Type<typeof CodexSandbox>
-
 // Echo stays off this list: it is the test double, not a choice.
 export const ProviderId = Schema.Literals(['claude', 'codex', 'grok', 'copilot', 'opencode'])
 export type ProviderId = Schema.Schema.Type<typeof ProviderId>
@@ -709,10 +704,6 @@ export const methods = {
     params: Schema.Struct({ environment: Schema.Literals(['worktree', 'local']) }),
     result: Schema.Null,
   },
-  'settings.setCodexSandbox': {
-    params: Schema.Struct({ sandbox: CodexSandbox }),
-    result: Schema.Null,
-  },
   'project.branches': {
     params: Schema.Struct({
       projectId: Schema.String,
@@ -1338,7 +1329,6 @@ export const ChromePushData = Schema.Union([
     modelDiscovery: Schema.optional(ModelDiscovery),
     branchPrefix: Schema.optional(Schema.String),
     defaultEnvironment: Schema.optional(Schema.Literals(['worktree', 'local'])),
-    codexSandbox: Schema.optional(CodexSandbox),
     jobModels: Schema.optional(Schema.Record(JobName, JobModel)),
     agentBehaviours: Schema.optional(AgentBehaviours),
     // Oldest first.
@@ -1361,7 +1351,6 @@ export const ChromePushData = Schema.Union([
     type: Schema.Literal('defaultEnvironment'),
     environment: Schema.Literals(['worktree', 'local']),
   }),
-  Schema.Struct({ type: Schema.Literal('codexSandbox'), sandbox: CodexSandbox }),
   Schema.Struct({ type: Schema.Literal('jobModel'), job: JobName, ...JobModel.fields }),
   Schema.Struct({ type: Schema.Literal('agentBehaviours'), behaviours: AgentBehaviours }),
 ])

@@ -1,12 +1,11 @@
-import type { CodexSandbox, ProviderId, ThreadMeta } from '@jetty/shared/wire'
+import type { ProviderId, ThreadMeta } from '@jetty/shared/wire'
 
 import { Switch } from '@/components/ui/switch'
 import { usePointerCursors } from '@/lib/pointer-cursors'
-import { useAccessDefault, useCodexSandbox, useDefaultEnvironment, useModels } from '@/state'
-import { useSetCodexSandbox, useSetDefaultEnvironment } from '@/state/worktrees'
+import { useAccessDefault, useDefaultEnvironment, useModels } from '@/state'
+import { useSetDefaultEnvironment } from '@/state/worktrees'
 import { useState } from 'react'
 
-import { ShieldCheckIcon, ShieldKeyholeIcon } from './central_icons'
 import { accessModes, fullAccessDisabled } from './composer_access_mode'
 import { environments } from './composer_environment'
 import { KeybindChip, keybinds } from './keybinds'
@@ -109,26 +108,27 @@ export function SettingsPreferences() {
           </SettingsRow>
         </SettingsCard>
       </SettingsSection>
-      <SettingsSection
-        id='access'
-        title='Access'
-        description='How new threads start. Auto asks before anything risky. Full access never asks.'
-      >
-        <SettingsCard>
-          {providers.map((provider) => (
-            <AccessDefault
-              key={provider}
-              provider={provider}
-              blocked={
-                models.every((model) => model.provider !== provider || fullAccessDisabled(model))
-                  ? fullAccessDisabled(models.find((model) => model.provider === provider))
-                  : undefined
-              }
-            />
-          ))}
-          <CodexSandboxSetting />
-        </SettingsCard>
-      </SettingsSection>
+      {providers.length > 0 && (
+        <SettingsSection
+          id='access'
+          title='Access'
+          description='How new threads start. Auto asks before anything risky. Full access never asks.'
+        >
+          <SettingsCard>
+            {providers.map((provider) => (
+              <AccessDefault
+                key={provider}
+                provider={provider}
+                blocked={
+                  models.every((model) => model.provider !== provider || fullAccessDisabled(model))
+                    ? fullAccessDisabled(models.find((model) => model.provider === provider))
+                    : undefined
+                }
+              />
+            ))}
+          </SettingsCard>
+        </SettingsSection>
+      )}
       <SettingsSection title='Interface'>
         <SettingsCard>
           <SettingsRow
@@ -145,39 +145,6 @@ export function SettingsPreferences() {
         </SettingsCard>
       </SettingsSection>
     </SettingsPage>
-  )
-}
-
-const codexSandboxes: Record<CodexSandbox, { label: string; Icon: typeof ShieldCheckIcon }> = {
-  'workspace-write': { label: 'Workspace write', Icon: ShieldCheckIcon },
-  configured: { label: 'Codex config', Icon: ShieldKeyholeIcon },
-}
-
-function CodexSandboxSetting() {
-  const sandbox = useCodexSandbox()
-  const save = useSetCodexSandbox()
-  const [pending, setPending] = useState<CodexSandbox>()
-  const value = pending ?? sandbox
-  function change(next: CodexSandbox) {
-    setPending(next)
-    save(next, () => setPending((current) => (current === next ? undefined : current)))
-  }
-  return (
-    <SettingsRow
-      id='codex-sandbox'
-      title='Codex sandbox'
-      description="Workspace write keeps Jetty's sandbox. Codex config uses the sandbox in your Codex config, including its permission profile. Full access bypasses that profile."
-    >
-      <SettingsSelect
-        label='Codex sandbox'
-        value={value}
-        onChange={change}
-        options={(['workspace-write', 'configured'] as const).map((mode) => {
-          const { label, Icon } = codexSandboxes[mode]
-          return { value: mode, label, icon: <Icon /> }
-        })}
-      />
-    </SettingsRow>
   )
 }
 

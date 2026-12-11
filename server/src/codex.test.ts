@@ -6,11 +6,11 @@ import { newId } from '@jetty/shared/wire'
 import { afterEach, expect, test } from 'bun:test'
 import { Context, Effect, Exit, Layer, ManagedRuntime, Schema } from 'effect'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
-import { AgentError, causeMessage, type Emit } from './agent'
+import { AgentError, type Emit } from './agent'
 import { createCodexAdapter, type CodexOptions } from './codex'
 import { createCodexTranslator } from './codex-translate'
 import { databaseLayer } from './db'
@@ -344,34 +344,58 @@ function threadCalls(log: { method?: string; params?: Record<string, unknown> }[
   )
 }
 
-test('Codex config omits sandbox on start and resume so the configured profile applies', async () => {
-  const f = await setup()
-  await Effect.runPromise(f.store.setCodexSandbox('configured'))
+test('custom default_permissions profile is selected on start, resume, and after Full access', async () => {
+  const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: 'protect-secrets' } })
   await Effect.runPromise((await f.start('first')).await)
+  await Effect.runPromise(
+    (
+      await Effect.runPromise(
+        f.agent.startTurn(
+          { threadId: f.threadId, turnId: 'full', text: 'full', permissionMode: 'full_access' },
+          f.emit
+        )
+      )
+    ).await
+  )
   await f.first.dispose()
   const second = await f.runtime().runPromise(f.service)
   const turn = await Effect.runPromise(
-    second.startTurn({ threadId: f.threadId, turnId: 'second', text: 'second' }, f.emit)
+    second.startTurn(
+      { threadId: f.threadId, turnId: 'back', text: 'back', permissionMode: 'auto' },
+      f.emit
+    )
   )
   await Effect.runPromise(turn.await)
   const calls = threadCalls(f.log())
-  expect(calls.map((message) => message.method)).toEqual(['thread/start', 'thread/resume'])
-  for (const message of calls) {
+  expect(calls.map((message) => message.method)).toEqual([
+    'thread/start',
+    'thread/resume',
+    'thread/resume',
+  ])
+  for (const message of [calls[0]!, calls[2]!]) {
     expect(message.params).toMatchObject({
+      permissions: 'protect-secrets',
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
     })
     expect(message.params).not.toHaveProperty('sandbox')
-    expect(message.params).not.toHaveProperty('permissions')
     expect(message.params).not.toHaveProperty('config')
     expect(message.params).not.toHaveProperty('runtimeWorkspaceRoots')
   }
-  expect(calls[1]?.params).toMatchObject({ threadId: 'provider-thread' })
+  expect(calls[1]?.params).toMatchObject({
+    threadId: 'provider-thread',
+    sandbox: 'danger-full-access',
+    approvalPolicy: 'never',
+    approvalsReviewer: 'user',
+  })
+  expect(calls[1]?.params).not.toHaveProperty('permissions')
+  expect(calls[2]?.params).toMatchObject({ threadId: 'provider-thread' })
 })
 
-test('workspace write still sends the legacy sandbox and extra writable roots', async () => {
-  const f = await setup()
+test('workspace-write carries extra writable roots via runtimeWorkspaceRoots without clobbering config', async () => {
+  const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: ':read-only' } })
   if (!gitInit(f.home)) return
+  const homeDir = realpathSync(f.home)
   const gitDir = realpathSync(join(f.home, '.git'))
   await Effect.runPromise((await f.start('first')).await)
   await f.first.dispose()
@@ -392,18 +416,18 @@ test('workspace write still sends the legacy sandbox and extra writable roots', 
       sandbox: 'workspace-write',
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
-      config: { 'sandbox_workspace_write.writable_roots': [gitDir] },
+      runtimeWorkspaceRoots: [homeDir, gitDir],
     })
-    expect(message.params).not.toHaveProperty('runtimeWorkspaceRoots')
+    expect(message.params).not.toHaveProperty('config')
     expect(message.params).not.toHaveProperty('permissions')
   }
 })
 
-test('Codex config carries extra writable roots without sandbox on start and resume', async () => {
-  const f = await setup()
+test('custom default_permissions carries extra writable roots without sandbox on start and resume', async () => {
+  const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: 'protect-secrets' } })
   if (!gitInit(f.home)) return
+  const homeDir = realpathSync(f.home)
   const gitDir = realpathSync(join(f.home, '.git'))
-  await Effect.runPromise(f.store.setCodexSandbox('configured'))
   await Effect.runPromise((await f.start('first')).await)
   await f.first.dispose()
   const second = await f.runtime().runPromise(f.service)
@@ -415,20 +439,19 @@ test('Codex config carries extra writable roots without sandbox on start and res
   expect(calls.map((message) => message.method)).toEqual(['thread/start', 'thread/resume'])
   for (const message of calls) {
     expect(message.params).toMatchObject({
+      permissions: 'protect-secrets',
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
-      runtimeWorkspaceRoots: [f.home, gitDir],
+      runtimeWorkspaceRoots: [homeDir, gitDir],
     })
     expect(message.params).not.toHaveProperty('sandbox')
-    expect(message.params).not.toHaveProperty('permissions')
     expect(message.params).not.toHaveProperty('config')
   }
 })
 
-test('Full access stays an explicit sandbox and bypasses Codex config', async () => {
-  const f = await setup()
+test('Full access stays an explicit sandbox and skips Codex config read', async () => {
+  const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: 'protect-secrets' } })
   if (!gitInit(f.home)) return
-  await Effect.runPromise(f.store.setCodexSandbox('configured'))
   const turn = await Effect.runPromise(
     f.agent.startTurn(
       { threadId: f.threadId, turnId: newId(), text: 'hello', permissionMode: 'full_access' },
@@ -436,7 +459,9 @@ test('Full access stays an explicit sandbox and bypasses Codex config', async ()
     )
   )
   await Effect.runPromise(turn.await)
-  const params = f.log().find((message) => message.method === 'thread/start')?.params
+  const log = f.log()
+  expect(log.some((message) => message.method === 'config/read')).toBe(false)
+  const params = log.find((message) => message.method === 'thread/start')?.params
   expect(params).toMatchObject({
     sandbox: 'danger-full-access',
     approvalPolicy: 'never',
@@ -447,31 +472,28 @@ test('Full access stays an explicit sandbox and bypasses Codex config', async ()
   expect(params).not.toHaveProperty('permissions')
 })
 
-test('Codex config stops a thread whose extra writable folder is not absolute', async () => {
+test('relative cwd resolves to absolute runtimeWorkspaceRoots', async () => {
   const relative = join('..', `codex-rel-${Date.now()}`)
   mkdirSync(relative)
   try {
     if (!gitInit(relative)) return
-    const f = await setup()
-    await Effect.runPromise(f.store.setCodexSandbox('configured'))
+    const f = await setup({ env: { FIXTURE_CODEX_DEFAULT_PERMISSIONS: 'protect-secrets' } })
     const turn = await Effect.runPromise(
       f.agent.startTurn(
         { threadId: f.threadId, turnId: newId(), text: 'hello', cwd: relative },
         f.emit
       )
     )
-    const exit = await Effect.runPromise(Effect.exit(turn.await))
-    expect(Exit.isFailure(exit)).toBe(true)
-    if (Exit.isFailure(exit)) {
-      const message = causeMessage(exit.cause)
-      expect(message).toContain('Workspace write')
-      expect(message).toContain(relative)
-    }
-    const logPath = join(relative, 'peer.jsonl')
-    const log = existsSync(logPath) ? readFileSync(logPath, 'utf8') : ''
-    expect(log).not.toContain('thread/start')
-    expect(log).not.toContain('thread/resume')
-    expect(log).not.toContain('workspace-write')
+    await Effect.runPromise(turn.await)
+    const log = readFileSync(join(relative, 'peer.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    const params = log.find((message) => message.method === 'thread/start')?.params
+    expect(params).toMatchObject({
+      permissions: 'protect-secrets',
+      runtimeWorkspaceRoots: [resolve(relative), realpathSync(join(relative, '.git'))],
+    })
   } finally {
     rmSync(relative, { recursive: true, force: true })
   }

@@ -316,13 +316,6 @@ export function createRpcHandlers(
             Effect.as(null)
           )
         ),
-      'settings.setCodexSandbox': ({ sandbox }) =>
-        mutation(
-          store.setCodexSandbox(sandbox).pipe(
-            Effect.tap(() => Effect.sync(() => hub.pushChrome({ type: 'codexSandbox', sandbox }))),
-            Effect.as(null)
-          )
-        ),
       'project.branches': ({ projectId, localOnly }) =>
         requireProject(projectId).pipe(
           Effect.flatMap((project) =>
@@ -408,7 +401,6 @@ export function createRpcHandlers(
               const modelDiscovery = getModelDiscovery()
               const branchPrefix = yield* store.getBranchPrefix()
               const defaultEnvironment = yield* store.getDefaultEnvironment()
-              const codexSandbox = yield* store.getCodexSandbox()
               const jobModels = {
                 title: yield* store.getJobModel('title'),
                 guide: yield* store.getJobModel('guide'),
@@ -430,7 +422,6 @@ export function createRpcHandlers(
                 providerCapabilities: orch.providerCapabilities(),
                 branchPrefix,
                 defaultEnvironment,
-                codexSandbox,
                 jobModels,
                 agentBehaviours,
               }

@@ -1,9 +1,9 @@
 import type { ThreadEvent } from '@jetty/shared/events'
 
-import { newId, type CodexSandbox } from '@jetty/shared/wire'
+import { newId } from '@jetty/shared/wire'
 import { Deferred, Effect, Fiber, Queue, Semaphore } from 'effect'
 import { ChildProcessSpawner } from 'effect/process'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 
 import type { Attachments } from './attachments'
 import type { McpSessions } from './mcp-sessions'
@@ -124,44 +124,46 @@ function uniquePaths(paths: readonly string[]) {
   return unique
 }
 
-// A named permission profile ignores sandbox_workspace_write.writable_roots, and sandbox cannot
-// be sent with that profile. Absolute runtimeWorkspaceRoots are the folders its :workspace_roots
-// rules apply to. A relative path has no encoding there, so the turn stops instead of falling
-// back to workspace-write.
+function runtimeWorkspaceRoots(cwd: string, writableRoots: readonly string[]) {
+  const base = isAbsolute(cwd) ? cwd : resolve(cwd)
+  const roots = uniquePaths([
+    base,
+    ...writableRoots.map((path) => (isAbsolute(path) ? path : resolve(cwd, path))),
+  ])
+  return roots.length > 1 ? roots : undefined
+}
+
+function customPermissionProfile(config: Record<string, unknown>) {
+  const profile = string(config.default_permissions)
+  return profile && !profile.startsWith(':') ? profile : undefined
+}
+
+// Explicit `sandbox` overrides a named Codex permission profile, and untrusted worktrees default
+// to read-only without one. Selecting a user-defined `default_permissions` profile by id keeps its
+// rules active across start, resume, and Full access round trips without dropping worktrees to
+// read-only, while `runtimeWorkspaceRoots` adds git/bot roots without clobbering user config.
 function threadOptions(
   input: TurnInput,
   cwd: string,
   instructions: string,
   writableRoots: readonly string[],
-  sandbox: CodexSandbox
+  permissionProfile?: string
 ) {
   const full = input.permissionMode === 'full_access'
-  const shared = {
+  const roots = full ? undefined : runtimeWorkspaceRoots(cwd, writableRoots)
+  return {
     cwd,
     model: input.model,
     serviceTier: input.fast ? 'fast' : 'default',
     approvalPolicy: full ? 'never' : 'on-request',
     approvalsReviewer: full ? 'user' : 'auto_review',
     developerInstructions: instructions,
-  }
-  if (full) return { ...shared, sandbox: 'danger-full-access' as const }
-  if (sandbox === 'configured') {
-    const roots = uniquePaths(writableRoots)
-    if (!roots.length) return shared
-    const runtimeWorkspaceRoots = uniquePaths([cwd, ...roots])
-    const relative = runtimeWorkspaceRoots.find((path) => !isAbsolute(path))
-    if (relative)
-      return new AgentError(
-        `Codex config can only add writable folders as absolute paths, and "${relative}" is not one. This turn stopped so your Codex permission profile stays in effect. Set Codex sandbox to Workspace write, or use an absolute folder.`
-      )
-    return { ...shared, runtimeWorkspaceRoots }
-  }
-  return {
-    ...shared,
-    sandbox: 'workspace-write' as const,
-    ...(writableRoots.length
-      ? { config: { 'sandbox_workspace_write.writable_roots': [...writableRoots] } }
-      : {}),
+    ...(full
+      ? { sandbox: 'danger-full-access' as const }
+      : permissionProfile
+        ? { permissions: permissionProfile }
+        : { sandbox: 'workspace-write' as const }),
+    ...(roots ? { runtimeWorkspaceRoots: roots } : {}),
   }
 }
 
@@ -471,17 +473,21 @@ export function createCodexAdapter(store: Store, options: CodexOptions = {}) {
                   workspace
                 )
               : '')
-          const sandbox = yield* store.getCodexSandbox()
-          const thread = threadOptions(
-            session.input,
-            cwd,
-            instructions,
-            [...writableRoots, ...(bot?.allowedPaths ?? [])],
-            sandbox
-          )
-          if (thread instanceof AgentError) return yield* Effect.fail(thread)
+          const permissionProfile =
+            session.input.permissionMode === 'full_access'
+              ? undefined
+              : yield* connection.request('config/read', { cwd, includeLayers: false }).pipe(
+                  Effect.map((response) => customPermissionProfile(object(response.config))),
+                  Effect.orElseSucceed(() => undefined)
+                )
           const result = yield* connection.request(resume ? 'thread/resume' : 'thread/start', {
-            ...thread,
+            ...threadOptions(
+              session.input,
+              cwd,
+              instructions,
+              [...writableRoots, ...(bot?.allowedPaths ?? [])],
+              permissionProfile
+            ),
             ...(resume ? { threadId: resume } : { ephemeral: false }),
           })
           const threadId = string(object(result.thread).id)

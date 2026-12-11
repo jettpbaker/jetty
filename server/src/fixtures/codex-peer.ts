@@ -39,6 +39,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { method, id, params } = message
   if (method === 'initialize') {
     if (process.argv[2] !== 'silent-init') send({ id, result: { userAgent: 'fixture' } })
+  } else if (method === 'config/read') {
+    send({
+      id,
+      result: {
+        config: { default_permissions: process.env.FIXTURE_CODEX_DEFAULT_PERMISSIONS ?? null },
+      },
+    })
   } else if (method === 'thread/start' || method === 'thread/resume') {
     if (params.threadId === 'missing')
       send({ id, error: { code: -32000, message: 'Thread not found' } })

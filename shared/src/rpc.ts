@@ -53,7 +53,6 @@ export const JettyRpcs = RpcGroup.make(
   unary('settings.setBranchPrefix'),
   unary('settings.info'),
   unary('settings.setDefaultEnvironment'),
-  unary('settings.setCodexSandbox'),
   unary('project.branches'),
   unary('thread.worktreeChanges'),
   unary('thread.retrySetup'),
